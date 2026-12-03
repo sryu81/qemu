@@ -205,6 +205,22 @@ static void connect_peripheral_irq(const AtmegaMcuClass *k,
     sysbus_connect_irq(dev, dev_irqn, qdev_get_gpio_in(cpu, cpu_irq));
 }
 
+/* Clears the device's flag when the CPU executes the vector */
+static void connect_peripheral_ack(const AtmegaMcuClass *k,
+                                   DeviceState *dev, int dev_ackn,
+                                   DeviceState *cpu,
+                                   unsigned peripheral_index)
+{
+    int cpu_irq = k->irq[peripheral_index];
+
+    if (!cpu_irq) {
+        return;
+    }
+    qdev_connect_gpio_out_named(cpu, "int-ack", cpu_irq - 2,
+                                qdev_get_gpio_in_named(dev, "int-ack",
+                                                       dev_ackn));
+}
+
 static void connect_power_reduction_gpio(AtmegaMcuState *s,
                                          const AtmegaMcuClass *k,
                                          DeviceState *cpu,
@@ -344,14 +360,34 @@ static void atmega_realize(DeviceState *dev, Error **errp)
             continue;
         }
         if (!mc->dev[idx].is_timer16) {
-            create_unimplemented_device("avr-timer8",
-                                        OFFSET_DATA + mc->dev[idx].addr, 5);
-            create_unimplemented_device("avr-timer8-intmask",
-                                        OFFSET_DATA
-                                        + mc->dev[idx].intmask_addr, 1);
-            create_unimplemented_device("avr-timer8-intflag",
-                                        OFFSET_DATA
-                                        + mc->dev[idx].intflag_addr, 1);
+            DeviceState *tdev;
+
+            devname = g_strdup_printf("timer%zu", i);
+            object_initialize_child(OBJECT(dev), devname, &s->timer8[i],
+                                    TYPE_AVR_TIMER8);
+            tdev = DEVICE(&s->timer8[i]);
+            qdev_prop_set_uint8(tdev, "id", i);
+            qdev_prop_set_uint64(tdev, "cpu-frequency-hz", s->xtal_freq_hz);
+            qdev_prop_set_bit(tdev, "timer2-prescaler", i == 2);
+            sbd = SYS_BUS_DEVICE(tdev);
+            sysbus_realize(sbd, &error_abort);
+            sysbus_mmio_map(sbd, 0, OFFSET_DATA + mc->dev[idx].addr);
+            sysbus_mmio_map(sbd, 1, OFFSET_DATA + mc->dev[idx].intmask_addr);
+            sysbus_mmio_map(sbd, 2, OFFSET_DATA + mc->dev[idx].intflag_addr);
+            connect_peripheral_irq(mc, sbd, AVR_TIMER8_IRQ_COMPA, cpudev,
+                                   TIMER_COMPA_IRQ(i));
+            connect_peripheral_irq(mc, sbd, AVR_TIMER8_IRQ_COMPB, cpudev,
+                                   TIMER_COMPB_IRQ(i));
+            connect_peripheral_irq(mc, sbd, AVR_TIMER8_IRQ_OVF, cpudev,
+                                   TIMER_OVF_IRQ(i));
+            connect_peripheral_ack(mc, tdev, AVR_TIMER8_IRQ_COMPA, cpudev,
+                                   TIMER_COMPA_IRQ(i));
+            connect_peripheral_ack(mc, tdev, AVR_TIMER8_IRQ_COMPB, cpudev,
+                                   TIMER_COMPB_IRQ(i));
+            connect_peripheral_ack(mc, tdev, AVR_TIMER8_IRQ_OVF, cpudev,
+                                   TIMER_OVF_IRQ(i));
+            connect_power_reduction_gpio(s, mc, tdev, idx);
+            g_free(devname);
             continue;
         }
         devname = g_strdup_printf("timer%zu", i);

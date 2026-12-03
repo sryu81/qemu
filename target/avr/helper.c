@@ -20,6 +20,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/log.h"
+#include "hw/core/irq.h"
 #include "qemu/error-report.h"
 #include "cpu.h"
 #include "accel/tcg/cpu-ops.h"
@@ -63,6 +64,7 @@ bool avr_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
             if (!env->intsrc) {
                 cpu_reset_interrupt(cs, CPU_INTERRUPT_HARD);
             }
+            qemu_irq_pulse(env_archcpu(env)->int_ack[index]);
             return true;
         }
     }

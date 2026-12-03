@@ -155,6 +155,13 @@ struct ArchCPU {
     MemoryRegion cpu_reg1;
     MemoryRegion cpu_reg2;
 
+    /*
+     * Interrupt acknowledge: pulsed when the CPU vectors to interrupt
+     * source n (gpio-in line n). Devices whose flag is cleared by
+     * hardware on vector execution (e.g. timer TOVn/OCFn) connect to it.
+     */
+    qemu_irq int_ack[64];
+
     /* Initial value of stack pointer */
     uint32_t init_sp;
 };
