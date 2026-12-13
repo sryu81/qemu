@@ -259,6 +259,14 @@ e1000e_msix_use_vector_fail(uint32_t vec, int32_t res) "Failed to use MSI-X vect
 e1000e_mac_set_permanent(uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3, uint8_t b4, uint8_t b5) "Set permanent MAC: %02x:%02x:%02x:%02x:%02x:%02x"
 e1000e_cfg_support_virtio(bool support) "Virtio header supported: %d"
 
+# enc28j60.c
+enc28j60_reset(void) ""
+enc28j60_write(int bank, uint8_t reg, uint8_t val) "bank %d reg 0x%02x <- 0x%02x"
+enc28j60_tx(int len) "len %d"
+enc28j60_rx(size_t len, uint16_t at, uint16_t next) "len %zu at 0x%04x next 0x%04x"
+enc28j60_rx_drop(size_t len, const char *why) "len %zu: %s"
+enc28j60_dma(uint16_t src, uint16_t end, uint16_t dst) "0x%04x-0x%04x -> 0x%04x"
+
 # igb.c
 igb_write_config(uint32_t address, uint32_t val, int len) "CONFIG write 0x%"PRIx32", value: 0x%"PRIx32", len: %"PRId32
 igbvf_write_config(uint32_t address, uint32_t val, int len) "CONFIG write 0x%"PRIx32", value: 0x%"PRIx32", len: %"PRId32
