@@ -283,7 +283,7 @@ static void tmp105_reset(I2CSlave *i2c)
 {
     TMP105State *s = TMP105(i2c);
 
-    s->temperature = 0;
+    /* The temperature is the environment's, not register state: kept */
     s->pointer = 0;
     s->config = 0;
     s->faults = tmp105_faultq[FIELD_EX8(s->config, CONFIG, FAULT_QUEUE)];

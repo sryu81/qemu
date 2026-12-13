@@ -4,3 +4,6 @@
 tmp105_read(uint8_t dev, uint8_t addr) "device: 0x%02x, addr: 0x%02x"
 tmp105_write(uint8_t dev, uint8_t addr) "device: 0x%02x, addr 0x%02x"
 tmp105_write_shutdown(uint8_t dev) "device: 0x%02x"
+
+# ads1115.c
+ads1115_convert(unsigned mux, unsigned pga, int64_t mv, int64_t code) "mux %u pga %u: %" PRId64 " mV -> %" PRId64

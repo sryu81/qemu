@@ -28,6 +28,7 @@
 typedef struct AlsuI2CChip {
     const char *type;              /* QOM type: "tmp105", "pcf8574", ... */
     uint8_t addr;
+    const char *props;             /* "name=value,..." set before realize */
 } AlsuI2CChip;
 
 typedef struct AlsuPin {
@@ -40,6 +41,7 @@ typedef struct AlsuBoard {
     AlsuPin sd_cs;                 /* SD card chip select */
     AlsuPin enc_cs;                /* ENC28J60 chip select */
     AlsuI2CChip i2c[ALSU_I2C_MAX]; /* ends at the first { NULL } */
+    const char *adc;               /* ADC input voltages, "ch<n>-mv=..." */
 } AlsuBoard;
 
 struct AlsuMachineState {
@@ -59,36 +61,59 @@ struct AlsuMachineClass {
 #define TYPE_ALSU_MACHINE MACHINE_TYPE_NAME("alsu")
 OBJECT_DECLARE_TYPE(AlsuMachineState, AlsuMachineClass, ALSU_MACHINE)
 
-/* The tables. Chips not modelled yet are comments until their step. */
+/*
+ * The tables. Chips not modelled yet are comments until their step.
+ * Inputs (ADC pins, ADS1115 inputs, temperatures) start at the values of
+ * a healthy unit at rest; qom-set changes them at run time.
+ */
+
+#define TEMP_25C "temperature=25000"
 
 static const AlsuBoard pdu_boards[] = {
     { .model = "6201", .sd_cs = { 'K', 4 }, .enc_cs = { 'B', 0 },
       .i2c = {
-        { "tmp105", 0x4a },        /* U16 */
-        { "tmp105", 0x4e },        /* U14 */
+        { "tmp105", 0x4a, TEMP_25C },  /* U16 */
+        { "tmp105", 0x4e, TEMP_25C },  /* U14 */
         { "pcf8574", 0x27 },       /* LCD backpack */
-        /* ads1115 0x48, 0x49, 0x4b: phase currents */
-    } },
+        /* phase currents A, B, C: AIN0-AIN1, 0.8 V = 0 A .. 4 V = 100 A */
+        { "ads1115", 0x48, "ain0-mv=800" },
+        { "ads1115", 0x49, "ain0-mv=800" },
+        { "ads1115", 0x4b, "ain0-mv=800" },
+      },
+      .adc = "ch9-mv=900" },       /* rear temperature, about 25 C */
 };
 
 /* ds2482 0x18, pmbus-psu 0x50 (6101: also 0x51) come in step 9 */
+/* Hall sensors and Vout readbacks: 2.5 V (ADC 512) = 0 A */
+#define BPC_ADC "ch0-mv=2500,ch1-mv=2500,ch2-mv=2500,ch3-mv=2500," \
+                "ch4-mv=2500,ch5-mv=2500,ch6-mv=2500,ch7-mv=2500," \
+                "ch8-mv=2500,ch9-mv=2500,ch10-mv=2500,ch11-mv=2500"
 static const AlsuBoard bpc_boards[] = {
-    { .model = "6201", .sd_cs = { 'H', 1 }, .enc_cs = { 'B', 0 } },
-    { .model = "6101", .sd_cs = { 'H', 1 }, .enc_cs = { 'B', 0 } },
-    { .model = "6402", .sd_cs = { 'H', 1 }, .enc_cs = { 'B', 0 } },
+    { .model = "6201", .sd_cs = { 'H', 1 }, .enc_cs = { 'B', 0 },
+      .adc = BPC_ADC },
+    { .model = "6101", .sd_cs = { 'H', 1 }, .enc_cs = { 'B', 0 },
+      .adc = BPC_ADC },
+    { .model = "6402", .sd_cs = { 'H', 1 }, .enc_cs = { 'B', 0 },
+      .adc = BPC_ADC },
 };
 
 static const AlsuBoard mpci_boards[] = {   /* no I2C */
-    { .model = "6203", .sd_cs = { 'C', 7 }, .enc_cs = { 'B', 0 } },
+    { .model = "6203", .sd_cs = { 'C', 7 }, .enc_cs = { 'B', 0 },
+      /* supply dividers: +15 V, -15 V, +12 V, +5 V */
+      .adc = "ch0-mv=3750,ch1-mv=2250,ch2-mv=3000,ch3-mv=3000" },
 };
 
 static const AlsuBoard qmux_boards[] = {
     { .model = "6501", .sd_cs = { 'K', 0 }, .enc_cs = { 'B', 0 },
       .i2c = {
-        { "tmp105", 0x48 },
-        { "tmp105", 0x4a },
-        /* ads1115 0x49 */
-    } },
+        { "tmp105", 0x48, TEMP_25C },
+        { "tmp105", 0x4a, TEMP_25C },
+        /* bank currents AIN0..AIN3: 2.5 V (20000) = 0 A */
+        { "ads1115", 0x49,
+          "ain0-mv=2500,ain1-mv=2500,ain2-mv=2500,ain3-mv=2500" },
+      },
+      /* supply dividers: +15 V, -15 V, +12 V, +5 V */
+      .adc = "ch0-mv=3750,ch1-mv=3000,ch2-mv=3000,ch3-mv=3000" },
 };
 
 static const AlsuBoard *alsu_find_board(AlsuMachineClass *amc,
@@ -104,6 +129,18 @@ static const AlsuBoard *alsu_find_board(AlsuMachineClass *amc,
     }
     error_report("unknown model '%s'; valid models:%s", model, valid->str);
     exit(1);
+}
+
+/* Set "name=value,..." on obj */
+static void alsu_set_props(Object *obj, const char *props)
+{
+    g_auto(GStrv) list = g_strsplit(props ? props : "", ",", -1);
+
+    for (char **p = list; *p && **p; p++) {
+        g_auto(GStrv) kv = g_strsplit(*p, "=", 2);
+
+        object_property_parse(obj, kv[0], kv[1] ? kv[1] : "", &error_fatal);
+    }
 }
 
 /* Connect GPIO pin p of the MCU to input line in */
@@ -159,9 +196,17 @@ static void alsu_machine_init(MachineState *machine)
         exit(1);
     }
 
+    alsu_set_props(OBJECT(&s->mcu.adc), b->adc);
+
+    /* I2C chips, as /machine/<type>-<addr> for qom-set */
     i2c = I2C_BUS(qdev_get_child_bus(DEVICE(&s->mcu.twi), "i2c"));
     for (const AlsuI2CChip *c = b->i2c; c->type; c++) {
-        i2c_slave_create_simple(i2c, c->type, c->addr);
+        I2CSlave *dev = i2c_slave_new(c->type, c->addr);
+        g_autofree char *name = g_strdup_printf("%s-%02x", c->type, c->addr);
+
+        object_property_add_child(OBJECT(machine), name, OBJECT(dev));
+        alsu_set_props(OBJECT(dev), c->props);
+        i2c_slave_realize_and_unref(dev, i2c, &error_fatal);
     }
 
     alsu_attach_sd(s, b);

@@ -143,6 +143,7 @@ static void avr_usart_tx_done(void *opaque)
     trace_avr_usart_txc();
     usart->tx_busy = false;
     usart->csra |= USART_CSRA_TXC;
+    usart->txc_new = usart->udr_written;
     if (usart->csrb & USART_CSRB_TXCIE) {
         qemu_set_irq(usart->txc_irq, 1);
     }
@@ -168,6 +169,8 @@ static void avr_usart_reset(DeviceState *dev)
     }
     usart->tx_busy = false;
     usart->udr_full = false;
+    usart->udr_written = false;
+    usart->txc_new = false;
     usart->tx_end_ns = 0;
     usart->data_valid = false;
     usart->csra = 0b00100000;
@@ -274,17 +277,27 @@ static void avr_usart_write(void *opaque, hwaddr addr, uint64_t value,
             usart->csra &= ~USART_CSRA_DRE;
             qemu_set_irq(usart->dre_irq, 0);
         }
+        usart->udr_written = true;
         trace_avr_usart_tx(data, usart->udr_full);
         break;
     case USART_CSRA:
-        mask = 0b01000011;
-        /* Mask read-only bits. */
-        value = (value & mask) | (usart->csra & (0xff ^ mask));
-        usart->csra = value;
-        if (value & USART_CSRA_TXC) {
-            usart->csra ^= USART_CSRA_TXC;
+        /* U2X and MPCM are written; TXC is write-1-to-clear (below) */
+        mask = USART_CSRA_U2X | USART_CSRA_MPCM;
+        usart->csra = (value & mask) | (usart->csra & ~mask);
+        /*
+         * Writing 1 clears TXC. Software writes UDR and then clears TXC
+         * (Arduino); on the chip the clear always comes long before that
+         * frame ends, so it only clears older completions. Here the frame
+         * timer runs on the host clock and can fire between the two
+         * writes when the vCPU is descheduled: a completion of the frames
+         * written since the last UCSRA write is not cleared.
+         */
+        if ((value & USART_CSRA_TXC) && !usart->txc_new) {
+            usart->csra &= ~USART_CSRA_TXC;
             qemu_set_irq(usart->txc_irq, 0);
         }
+        usart->udr_written = false;
+        usart->txc_new = false;
         if (value & USART_CSRA_MPCM) {
             qemu_log_mask(
                 LOG_GUEST_ERROR,

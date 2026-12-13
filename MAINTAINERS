@@ -1320,6 +1320,10 @@ F: include/hw/i2c/avr_twi.h
 F: hw/i2c/avr_twi.c
 F: include/hw/ssi/avr_spi.h
 F: hw/ssi/avr_spi.c
+F: include/hw/adc/avr_adc.h
+F: hw/adc/avr_adc.c
+F: hw/sensor/ads1115.c
+F: tests/qtest/avr-adc-test.c
 F: include/hw/net/enc28j60.h
 F: hw/net/enc28j60.c
 F: include/hw/misc/avr_power.h

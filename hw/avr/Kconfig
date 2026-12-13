@@ -5,6 +5,7 @@ config AVR_ATMEGA_MCU
     select AVR_GPIO
     select AVR_TWI
     select AVR_SPI
+    select AVR_ADC
     select AVR_USART
     select AVR_POWER
 
@@ -24,4 +25,5 @@ config ALSU
     select SSI_SD
     select TMP105
     select PCF8574
+    select ADS1115
     select ENC28J60

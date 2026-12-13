@@ -94,6 +94,8 @@ struct AVRUsartState {
     QEMUTimer *tx_timer;
     bool tx_busy;                  /* shift register holds a frame */
     bool udr_full;                 /* UDR holds the next one */
+    bool udr_written;              /* UDR written since the last UCSRA write */
+    bool txc_new;                  /* TXC is the end of those frames */
     int64_t tx_end_ns;
 
     /* Receive Complete */

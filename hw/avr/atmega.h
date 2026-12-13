@@ -20,6 +20,7 @@
 #include "hw/gpio/avr_gpio.h"
 #include "hw/i2c/avr_twi.h"
 #include "hw/ssi/avr_spi.h"
+#include "hw/adc/avr_adc.h"
 
 #define TYPE_ATMEGA_MCU     "ATmega"
 #define TYPE_ATMEGA168_MCU  "ATmega168"
@@ -54,6 +55,7 @@ struct AtmegaMcuState {
     AVRGPIOState gpio[GPIO_MAX];
     AVRTwiState twi;
     AVRSpiState spi;
+    AVRAdcState adc;
     uint64_t xtal_freq_hz;
 };
 
