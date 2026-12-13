@@ -119,6 +119,7 @@ enum AtmegaIrq {
         TIMER4_COMPC_IRQ, TIMER4_OVF_IRQ,
     TIMER5_CAPT_IRQ, TIMER5_COMPA_IRQ, TIMER5_COMPB_IRQ,
         TIMER5_COMPC_IRQ, TIMER5_OVF_IRQ,
+    TWI_IRQ,
     IRQ_COUNT
 };
 
@@ -147,6 +148,7 @@ static const uint8_t irq168_328[IRQ_COUNT] = {
     [USART0_RXC_IRQ]        = 19,
     [USART0_DRE_IRQ]        = 20,
     [USART0_TXC_IRQ]        = 21,
+    [TWI_IRQ]               = 25,
 }, irq1280_2560[IRQ_COUNT] = {
     [TIMER2_COMPA_IRQ]      = 14,
     [TIMER2_COMPB_IRQ]      = 15,
@@ -170,6 +172,7 @@ static const uint8_t irq168_328[IRQ_COUNT] = {
     [USART1_RXC_IRQ]        = 37,
     [USART1_DRE_IRQ]        = 38,
     [USART1_TXC_IRQ]        = 39,
+    [TWI_IRQ]               = 40,
     [TIMER4_CAPT_IRQ]       = 42,
     [TIMER4_COMPA_IRQ]      = 43,
     [TIMER4_COMPB_IRQ]      = 44,
@@ -413,7 +416,11 @@ static void atmega_realize(DeviceState *dev, Error **errp)
         g_free(devname);
     }
 
-    create_unimplemented_device("avr-twi",          OFFSET_DATA + 0x0b8, 6);
+    object_initialize_child(OBJECT(dev), "twi", &s->twi, TYPE_AVR_TWI);
+    sysbus_realize(SYS_BUS_DEVICE(&s->twi), &error_abort);
+    sysbus_mmio_map(SYS_BUS_DEVICE(&s->twi), 0, OFFSET_DATA + 0x0b8);
+    connect_peripheral_irq(mc, SYS_BUS_DEVICE(&s->twi), 0, cpudev, TWI_IRQ);
+
     create_unimplemented_device("avr-adc",          OFFSET_DATA + 0x078, 8);
     create_unimplemented_device("avr-ext-mem-ctrl", OFFSET_DATA + 0x074, 2);
     create_unimplemented_device("avr-watchdog",     OFFSET_DATA + 0x060, 1);

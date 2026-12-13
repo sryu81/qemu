@@ -1316,6 +1316,8 @@ F: include/hw/timer/avr_timer8.h
 F: hw/timer/avr_timer8.c
 F: include/hw/gpio/avr_gpio.h
 F: hw/gpio/avr_gpio.c
+F: include/hw/i2c/avr_twi.h
+F: hw/i2c/avr_twi.c
 F: include/hw/misc/avr_power.h
 F: hw/misc/avr_power.c
 
