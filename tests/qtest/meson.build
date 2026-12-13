@@ -147,7 +147,8 @@ qtests_alpha = ['boot-serial-test'] + \
   qtests_filter + \
   (config_all_devices.has_key('CONFIG_VGA') ? ['display-vga-test'] : [])
 
-qtests_avr = [ 'boot-serial-test', 'avr-timer8-test', 'avr-adc-test' ]
+qtests_avr = [ 'boot-serial-test', 'avr-timer8-test', 'avr-adc-test',
+                'avr-timer16-test' ]
 
 qtests_hppa = \
   qtests_filter + \

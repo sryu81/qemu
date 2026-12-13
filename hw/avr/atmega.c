@@ -410,6 +410,7 @@ static void atmega_realize(DeviceState *dev, Error **errp)
         devname = g_strdup_printf("timer%zu", i);
         object_initialize_child(OBJECT(dev), devname, &s->timer[i],
                                 TYPE_AVR_TIMER16);
+        qdev_prop_set_uint8(DEVICE(&s->timer[i]), "id", i);
         object_property_set_uint(OBJECT(&s->timer[i]), "cpu-frequency-hz",
                                  s->xtal_freq_hz, &error_abort);
         sbd = SYS_BUS_DEVICE(&s->timer[i]);
@@ -417,11 +418,26 @@ static void atmega_realize(DeviceState *dev, Error **errp)
         sysbus_mmio_map(sbd, 0, OFFSET_DATA + mc->dev[idx].addr);
         sysbus_mmio_map(sbd, 1, OFFSET_DATA + mc->dev[idx].intmask_addr);
         sysbus_mmio_map(sbd, 2, OFFSET_DATA + mc->dev[idx].intflag_addr);
-        connect_peripheral_irq(mc, sbd, 0, cpudev, TIMER_CAPT_IRQ(i));
-        connect_peripheral_irq(mc, sbd, 1, cpudev, TIMER_COMPA_IRQ(i));
-        connect_peripheral_irq(mc, sbd, 2, cpudev, TIMER_COMPB_IRQ(i));
-        connect_peripheral_irq(mc, sbd, 3, cpudev, TIMER_COMPC_IRQ(i));
-        connect_peripheral_irq(mc, sbd, 4, cpudev, TIMER_OVF_IRQ(i));
+        {
+            static const struct {
+                int src;
+                unsigned timer0_irq;
+            } t16_irqs[] = {
+                { AVR_TIMER16_IRQ_CAPT, TIMER0_CAPT_IRQ },
+                { AVR_TIMER16_IRQ_COMPA, TIMER0_COMPA_IRQ },
+                { AVR_TIMER16_IRQ_COMPB, TIMER0_COMPB_IRQ },
+                { AVR_TIMER16_IRQ_COMPC, TIMER0_COMPC_IRQ },
+                { AVR_TIMER16_IRQ_OVF, TIMER0_OVF_IRQ },
+            };
+
+            for (int j = 0; j < ARRAY_SIZE(t16_irqs); j++) {
+                unsigned irq = i * TIMER_IRQ_COUNT + t16_irqs[j].timer0_irq;
+
+                connect_peripheral_irq(mc, sbd, t16_irqs[j].src, cpudev, irq);
+                connect_peripheral_ack(mc, DEVICE(&s->timer[i]),
+                                       t16_irqs[j].src, cpudev, irq);
+            }
+        }
         connect_power_reduction_gpio(s, mc, DEVICE(&s->timer[i]), idx);
         g_free(devname);
     }

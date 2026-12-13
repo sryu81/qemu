@@ -20,9 +20,8 @@
  */
 
 /*
- * Driver for 16 bit timers on 8 bit AVR devices.
- * Note:
- * On ATmega640/V-1280/V-1281/V-2560/V-2561/V timers 1, 3, 4 and 5 are 16 bit
+ * 16-bit timer/counter of the 8-bit AVRs (ATmega2560 Timer1/3/4/5,
+ * ATmega328 Timer1). See include/hw/timer/avr_timer16.h.
  */
 
 #ifndef HW_TIMER_AVR_TIMER16_H
@@ -32,62 +31,60 @@
 #include "qemu/timer.h"
 #include "qom/object.h"
 
-enum NextInterrupt {
-    OVERFLOW,
-    COMPA,
-    COMPB,
-    COMPC,
-    CAPT
-};
-
 #define TYPE_AVR_TIMER16 "avr-timer16"
 OBJECT_DECLARE_SIMPLE_TYPE(AVRTimer16State, AVR_TIMER16)
+
+/* Interrupt sources, also the index of the sysbus irq and "int-ack" lines */
+enum {
+    AVR_TIMER16_IRQ_CAPT,
+    AVR_TIMER16_IRQ_COMPA,
+    AVR_TIMER16_IRQ_COMPB,
+    AVR_TIMER16_IRQ_COMPC,
+    AVR_TIMER16_IRQ_OVF,
+    AVR_TIMER16_IRQ_COUNT
+};
+
+/* Output compare units */
+#define AVR_TIMER16_OC_COUNT 3
 
 struct AVRTimer16State {
     /* <private> */
     SysBusDevice parent_obj;
 
     /* <public> */
-    MemoryRegion iomem;
-    MemoryRegion imsk_iomem;
-    MemoryRegion ifr_iomem;
+    MemoryRegion iomem;         /* TCCRnA..C, TCNTn, ICRn, OCRnA..C */
+    MemoryRegion imsk_iomem;    /* TIMSKn */
+    MemoryRegion ifr_iomem;     /* TIFRn */
     QEMUTimer *timer;
-    qemu_irq capt_irq;
-    qemu_irq compa_irq;
-    qemu_irq compb_irq;
-    qemu_irq compc_irq;
-    qemu_irq ovf_irq;
-
-    bool enabled;
+    qemu_irq irq[AVR_TIMER16_IRQ_COUNT];
 
     /* registers */
     uint8_t cra;
     uint8_t crb;
-    uint8_t crc;
-    uint8_t cntl;
-    uint8_t cnth;
-    uint8_t icrl;
-    uint8_t icrh;
-    uint8_t ocral;
-    uint8_t ocrah;
-    uint8_t ocrbl;
-    uint8_t ocrbh;
-    uint8_t ocrcl;
-    uint8_t ocrch;
-    /*
-     * Reads and writes to CNT and ICR utilise a bizarre temporary
-     * register, which we emulate
-     */
-    uint8_t rtmp;
+    uint16_t ocr[AVR_TIMER16_OC_COUNT];
+    uint16_t icr;
+    uint8_t temp;               /* high byte buffer of 16-bit accesses */
     uint8_t imsk;
     uint8_t ifr;
 
+    /*
+     * The counter is derived from QEMU_CLOCK_VIRTUAL: at ref_ns the
+     * (unbounded) tick count was ref_tick; the phase in the counting
+     * cycle is tick modulo the cycle length. last_tick is the last tick
+     * whose events (flags) have been applied.
+     */
+    int64_t ref_ns;
+    int64_t ref_tick;
+    int64_t last_tick;
+    uint32_t freq_hz;           /* 0: clock stopped */
+
+    /* last reported waveform of each OCnx pin, for the trace */
+    int32_t wave_duty[AVR_TIMER16_OC_COUNT];
+    uint64_t wave_period;
+
+    bool enabled;               /* false: held off by power reduction */
     uint8_t id;
     uint64_t cpu_freq_hz;
-    uint64_t freq_hz;
-    uint64_t period_ns;
-    uint64_t reset_time_ns;
-    enum NextInterrupt next_interrupt;
 };
 
 #endif /* HW_TIMER_AVR_TIMER16_H */
