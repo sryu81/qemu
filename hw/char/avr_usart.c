@@ -22,9 +22,11 @@
 #include "qemu/osdep.h"
 #include "hw/char/avr_usart.h"
 #include "qemu/log.h"
+#include "qemu/host-utils.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
+#include "trace.h"
 
 static int avr_usart_can_receive(void *opaque)
 {
@@ -90,9 +92,83 @@ static void update_char_mask(AVRUsartState *usart)
     }
 }
 
+/*
+ * Time one frame takes on the wire: start bit, data bits, parity bit,
+ * stop bits, at the baud rate set by UBRR (datasheet: f / (16 (UBRR + 1)),
+ * f / (8 (UBRR + 1)) with U2X).
+ */
+static int64_t avr_usart_frame_ns(AVRUsartState *usart)
+{
+    uint32_t ubrr = (usart->brrh << 8) | usart->brrl;
+    uint32_t div = (usart->csra & USART_CSRA_U2X) ? 8 : 16;
+    uint32_t bits = 1 + ctpop8(usart->char_mask) + 1;
+
+    if (usart->csrc & USART_CSRC_PM1) {
+        bits++;                         /* parity */
+    }
+    if (usart->csrc & USART_CSRC_USBS) {
+        bits++;                         /* second stop bit */
+    }
+    if (!usart->cpu_freq_hz) {
+        return 0;
+    }
+    return muldiv64((uint64_t)bits * (ubrr + 1) * div,
+                    NANOSECONDS_PER_SECOND, usart->cpu_freq_hz);
+}
+
+/* Start shifting out a frame (the byte itself was sent when written) */
+static void avr_usart_shift(AVRUsartState *usart, int64_t start)
+{
+    usart->tx_busy = true;
+    usart->tx_end_ns = start + avr_usart_frame_ns(usart);
+    timer_mod(usart->tx_timer, usart->tx_end_ns);
+}
+
+/* A frame has left the shift register */
+static void avr_usart_tx_done(void *opaque)
+{
+    AVRUsartState *usart = opaque;
+
+    if (usart->udr_full) {
+        /* UDR moves to the shift register: UDR empty again */
+        usart->udr_full = false;
+        usart->csra |= USART_CSRA_DRE;
+        if (usart->csrb & USART_CSRB_DREIE) {
+            qemu_set_irq(usart->dre_irq, 1);
+        }
+        avr_usart_shift(usart, usart->tx_end_ns);
+        return;
+    }
+    /* Nothing more to send: transmit complete */
+    trace_avr_usart_txc();
+    usart->tx_busy = false;
+    usart->csra |= USART_CSRA_TXC;
+    if (usart->csrb & USART_CSRB_TXCIE) {
+        qemu_set_irq(usart->txc_irq, 1);
+    }
+}
+
+/* The CPU executes the TXC vector: the flag clears (datasheet) */
+static void avr_usart_int_ack(void *opaque, int n, int level)
+{
+    AVRUsartState *usart = opaque;
+
+    if (!level) {
+        return;
+    }
+    usart->csra &= ~USART_CSRA_TXC;
+    qemu_set_irq(usart->txc_irq, 0);
+}
+
 static void avr_usart_reset(DeviceState *dev)
 {
     AVRUsartState *usart = AVR_USART(dev);
+    if (usart->tx_timer) {
+        timer_del(usart->tx_timer);
+    }
+    usart->tx_busy = false;
+    usart->udr_full = false;
+    usart->tx_end_ns = 0;
     usart->data_valid = false;
     usart->csra = 0b00100000;
     usart->csrb = 0b00000000;
@@ -170,17 +246,35 @@ static void avr_usart_write(void *opaque, hwaddr addr, uint64_t value,
             /* Transmitter disabled, ignore. */
             return;
         }
-        usart->csra |= USART_CSRA_TXC;
-        usart->csra |= USART_CSRA_DRE;
-        if (usart->csrb & USART_CSRB_TXCIE) {
-            qemu_set_irq(usart->txc_irq, 1);
-            usart->csra &= 0xff ^ USART_CSRA_TXC;
-        }
-        if (usart->csrb & USART_CSRB_DREIE) {
-            qemu_set_irq(usart->dre_irq, 1);
-        }
         data = value;
         qemu_chr_fe_write_all(&usart->chr, &data, 1);
+        /*
+         * Flags as on the chip. An idle shift register takes the byte at
+         * once (UDR stays empty); a busy one leaves it in UDR (DRE clear)
+         * until the frame before it is out. TXC is set only when the
+         * last frame has left: software clears it after writing UDR and
+         * waits for it (Arduino Serial.flush(), RS485 direction switch).
+         */
+        if (!usart->tx_busy) {
+            avr_usart_shift(usart, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+            /*
+             * UDR is still empty: the DRE interrupt is a level on the
+             * chip, but the CPU consumes it when it takes the vector, so
+             * raise it again for the next byte.
+             */
+            if (usart->csrb & USART_CSRB_DREIE) {
+                qemu_set_irq(usart->dre_irq, 1);
+            }
+        } else {
+            if (usart->udr_full) {
+                qemu_log_mask(LOG_GUEST_ERROR,
+                              "%s: UDR written while not empty\n", __func__);
+            }
+            usart->udr_full = true;
+            usart->csra &= ~USART_CSRA_DRE;
+            qemu_set_irq(usart->dre_irq, 0);
+        }
+        trace_avr_usart_tx(data, usart->udr_full);
         break;
     case USART_CSRA:
         mask = 0b01000011;
@@ -261,6 +355,7 @@ static const MemoryRegionOps avr_usart_ops = {
 
 static const Property avr_usart_properties[] = {
     DEFINE_PROP_CHR("chardev", AVRUsartState, chr),
+    DEFINE_PROP_UINT64("cpu-frequency-hz", AVRUsartState, cpu_freq_hz, 0),
 };
 
 static void avr_usart_pr(void *opaque, int irq, int level)
@@ -283,12 +378,14 @@ static void avr_usart_init(Object *obj)
     memory_region_init_io(&s->mmio, obj, &avr_usart_ops, s, TYPE_AVR_USART, 7);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mmio);
     qdev_init_gpio_in(DEVICE(s), avr_usart_pr, 1);
+    qdev_init_gpio_in_named(DEVICE(s), avr_usart_int_ack, "int-ack", 1);
     s->enabled = true;
 }
 
 static void avr_usart_realize(DeviceState *dev, Error **errp)
 {
     AVRUsartState *s = AVR_USART(dev);
+    s->tx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, avr_usart_tx_done, s);
     qemu_chr_fe_set_handlers(&s->chr, avr_usart_can_receive,
                              avr_usart_receive, NULL, NULL,
                              s, NULL, true);

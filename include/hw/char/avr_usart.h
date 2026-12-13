@@ -24,6 +24,7 @@
 
 #include "hw/core/sysbus.h"
 #include "chardev/char-fe.h"
+#include "qemu/timer.h"
 #include "qom/object.h"
 
 /* Offsets of registers. */
@@ -38,6 +39,7 @@
 #define USART_CSRA_RXC    (1 << 7)
 #define USART_CSRA_TXC    (1 << 6)
 #define USART_CSRA_DRE    (1 << 5)
+#define USART_CSRA_U2X    (1 << 1)
 #define USART_CSRA_MPCM   (1 << 0)
 
 #define USART_CSRB_RXCIE  (1 << 7)
@@ -53,6 +55,7 @@
 #define USART_CSRC_MSEL0  (1 << 6)
 #define USART_CSRC_PM1    (1 << 5)
 #define USART_CSRC_PM0    (1 << 4)
+#define USART_CSRC_USBS   (1 << 3)
 #define USART_CSRC_CSZ1   (1 << 2)
 #define USART_CSRC_CSZ0   (1 << 1)
 
@@ -80,6 +83,18 @@ struct AVRUsartState {
     /* Baud Rate Registers (low/high byte) */
     uint8_t brrh;
     uint8_t brrl;
+
+    /* CPU clock, for the frame time: the baud rate is derived from it */
+    uint64_t cpu_freq_hz;
+    /*
+     * Transmitter timing. Bytes go to the chardev when written; the flags
+     * follow the hardware: a frame in the shift register until tx_end_ns
+     * (QEMU_CLOCK_VIRTUAL), at most one more waiting in UDR (DRE clear).
+     */
+    QEMUTimer *tx_timer;
+    bool tx_busy;                  /* shift register holds a frame */
+    bool udr_full;                 /* UDR holds the next one */
+    int64_t tx_end_ns;
 
     /* Receive Complete */
     qemu_irq rxc_irq;
