@@ -2314,7 +2314,13 @@ static sd_rsp_type_t sd_cmd_SEND_OP_COND(SDState *sd, SDRequest req)
     }
 
     if (sd_is_spi(sd)) {
-        sd->state = sd_ready_state;
+        /*
+         * SPI mode has no identification phase (no CMD2, CMD3, CMD7): once
+         * ACMD41 reports the card out of idle, it accepts data commands.
+         * Hosts that read no CSD or CID before CMD17 (Arduino SD, SdFat)
+         * would otherwise get ILLEGAL_COMMAND.
+         */
+        sd->state = sd_transfer_state;
         return sd_r1;
     } else {
         if (FIELD_EX32(sd->ocr & req.arg, OCR, VDD_VOLTAGE_WINDOW)) {
