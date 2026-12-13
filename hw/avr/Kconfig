@@ -4,6 +4,7 @@ config AVR_ATMEGA_MCU
     select AVR_TIMER8
     select AVR_GPIO
     select AVR_TWI
+    select AVR_SPI
     select AVR_USART
     select AVR_POWER
 

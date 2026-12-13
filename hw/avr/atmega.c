@@ -120,6 +120,7 @@ enum AtmegaIrq {
     TIMER5_CAPT_IRQ, TIMER5_COMPA_IRQ, TIMER5_COMPB_IRQ,
         TIMER5_COMPC_IRQ, TIMER5_OVF_IRQ,
     TWI_IRQ,
+    SPI_STC_IRQ,
     IRQ_COUNT
 };
 
@@ -145,6 +146,7 @@ static const uint8_t irq168_328[IRQ_COUNT] = {
     [TIMER0_COMPA_IRQ]      = 15,
     [TIMER0_COMPB_IRQ]      = 16,
     [TIMER0_OVF_IRQ]        = 17,
+    [SPI_STC_IRQ]           = 18,
     [USART0_RXC_IRQ]        = 19,
     [USART0_DRE_IRQ]        = 20,
     [USART0_TXC_IRQ]        = 21,
@@ -161,6 +163,7 @@ static const uint8_t irq168_328[IRQ_COUNT] = {
     [TIMER0_COMPA_IRQ]      = 22,
     [TIMER0_COMPB_IRQ]      = 23,
     [TIMER0_OVF_IRQ]        = 24,
+    [SPI_STC_IRQ]           = 25,
     [USART0_RXC_IRQ]        = 26,
     [USART0_DRE_IRQ]        = 27,
     [USART0_TXC_IRQ]        = 28,
@@ -421,10 +424,17 @@ static void atmega_realize(DeviceState *dev, Error **errp)
     sysbus_mmio_map(SYS_BUS_DEVICE(&s->twi), 0, OFFSET_DATA + 0x0b8);
     connect_peripheral_irq(mc, SYS_BUS_DEVICE(&s->twi), 0, cpudev, TWI_IRQ);
 
+    /* SPI */
+    object_initialize_child(OBJECT(dev), "spi", &s->spi, TYPE_AVR_SPI);
+    sysbus_realize(SYS_BUS_DEVICE(&s->spi), &error_abort);
+    sysbus_mmio_map(SYS_BUS_DEVICE(&s->spi), 0, OFFSET_DATA + 0x04c);
+    connect_peripheral_irq(mc, SYS_BUS_DEVICE(&s->spi), 0, cpudev,
+                           SPI_STC_IRQ);
+    connect_peripheral_ack(mc, DEVICE(&s->spi), 0, cpudev, SPI_STC_IRQ);
+
     create_unimplemented_device("avr-adc",          OFFSET_DATA + 0x078, 8);
     create_unimplemented_device("avr-ext-mem-ctrl", OFFSET_DATA + 0x074, 2);
     create_unimplemented_device("avr-watchdog",     OFFSET_DATA + 0x060, 1);
-    create_unimplemented_device("avr-spi",          OFFSET_DATA + 0x04c, 3);
     create_unimplemented_device("avr-eeprom",       OFFSET_DATA + 0x03f, 3);
 }
 

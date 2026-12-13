@@ -19,6 +19,7 @@
 #include "qom/object.h"
 #include "hw/gpio/avr_gpio.h"
 #include "hw/i2c/avr_twi.h"
+#include "hw/ssi/avr_spi.h"
 
 #define TYPE_ATMEGA_MCU     "ATmega"
 #define TYPE_ATMEGA168_MCU  "ATmega168"
@@ -52,6 +53,7 @@ struct AtmegaMcuState {
     AVRTimer8State timer8[TIMER_MAX];
     AVRGPIOState gpio[GPIO_MAX];
     AVRTwiState twi;
+    AVRSpiState spi;
     uint64_t xtal_freq_hz;
 };
 
