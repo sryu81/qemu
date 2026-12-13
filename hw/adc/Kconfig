@@ -3,3 +3,7 @@ config STM32F2XX_ADC
 
 config AVR_ADC
     bool
+
+config ADS8568
+    bool
+    depends on SSI

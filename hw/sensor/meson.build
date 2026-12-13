@@ -1,5 +1,7 @@
 system_ss.add(when: 'CONFIG_TMP105', if_true: files('tmp105.c'))
 system_ss.add(when: 'CONFIG_ADS1115', if_true: files('ads1115.c'))
+system_ss.add(when: 'CONFIG_DS2482', if_true: files('ds2482.c'))
+system_ss.add(when: 'CONFIG_PMBUS_PSU', if_true: files('pmbus_psu.c'))
 system_ss.add(when: 'CONFIG_TMP421', if_true: files('tmp421.c'))
 system_ss.add(when: 'CONFIG_DPS310', if_true: files('dps310.c'))
 system_ss.add(when: 'CONFIG_EMC141X', if_true: files('emc141x.c'))

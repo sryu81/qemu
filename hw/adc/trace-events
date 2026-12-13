@@ -11,3 +11,6 @@ aspeed_adc_engine_write(uint32_t engine_id, uint64_t addr, uint64_t value) "engi
 avr_adc_read(uint64_t addr, uint64_t value) "reg 0x%" PRIx64 " -> 0x%02" PRIx64
 avr_adc_write(uint64_t addr, uint64_t value) "reg 0x%" PRIx64 " <- 0x%02" PRIx64
 avr_adc_convert(unsigned chan, int64_t mv, uint32_t vref_mv, uint64_t code) "channel %u: %" PRId64 " mV, ref %u mV -> %" PRIu64
+
+# ads8568.c
+ads8568_convert(uint16_t a0, uint16_t a1, uint16_t b0) "A0 0x%04x A1 0x%04x B0 0x%04x ..."

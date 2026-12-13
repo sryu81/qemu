@@ -48,3 +48,13 @@ config ADS1115
     bool
     depends on I2C
     default y if I2C_DEVICES
+
+config DS2482
+    bool
+    depends on I2C
+    default y if I2C_DEVICES
+
+config PMBUS_PSU
+    bool
+    depends on I2C
+    default y if I2C_DEVICES

@@ -7,3 +7,12 @@ tmp105_write_shutdown(uint8_t dev) "device: 0x%02x"
 
 # ads1115.c
 ads1115_convert(unsigned mux, unsigned pga, int64_t mv, int64_t code) "mux %u pga %u: %" PRId64 " mV -> %" PRId64
+
+# ds2482.c
+ds2482_command(uint8_t cmd, uint8_t arg) "command 0x%02x 0x%02x"
+ds2482_convert(uint8_t serial, int32_t mc, int16_t raw) "DS18B20 %u: %" PRId32 " mC -> 0x%04x"
+
+# pmbus_psu.c
+pmbus_psu_read(uint8_t page, uint8_t cmd, uint8_t len) "page %u read 0x%02x, %u bytes"
+pmbus_psu_write(uint8_t cmd, uint16_t word) "write 0x%02x 0x%04x"
+pmbus_psu_pec_error(uint8_t cmd, uint8_t got, uint8_t want) "write 0x%02x: PEC 0x%02x, expected 0x%02x"
