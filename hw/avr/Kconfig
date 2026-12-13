@@ -14,5 +14,13 @@ config ARDUINO
     depends on AVR
     select AVR_ATMEGA_MCU
     select UNIMP
-    imply TMP105
-    imply PCF8574
+
+config ALSU
+    bool
+    default y
+    depends on AVR
+    select AVR_ATMEGA_MCU
+    select UNIMP
+    select SSI_SD
+    select TMP105
+    select PCF8574
