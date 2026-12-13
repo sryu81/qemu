@@ -21,6 +21,7 @@
 #include "qemu/osdep.h"
 #include "qemu/log.h"
 #include "hw/core/irq.h"
+#include "qemu/main-loop.h"
 #include "qemu/error-report.h"
 #include "cpu.h"
 #include "accel/tcg/cpu-ops.h"
@@ -196,7 +197,8 @@ void helper_break(CPUAVRState *env)
 
 void helper_wdr(CPUAVRState *env)
 {
-    qemu_log_mask(LOG_UNIMP, "WDG reset (not implemented)\n");
+    BQL_LOCK_GUARD();
+    qemu_irq_pulse(env_archcpu(env)->wdr);
 }
 
 /*
@@ -319,6 +321,15 @@ void helper_fullwr(CPUAVRState *env, uint32_t data, uint32_t addr)
         break;
     case REG_38_SREG + 0x38 + NUMBER_OF_CPU_REGISTERS:
         cpu_set_sreg(env, data);
+        if (env->sregI && env->intsrc) {
+            /*
+             * Interrupts raised while I was clear are pending; the TB
+             * chain does not return to the main loop by itself (a polling
+             * loop never would), so leave it for them to be taken. SEI
+             * and RETI end their TB for the same reason.
+             */
+            cpu_exit(env_cpu(env));
+        }
         break;
 
     default:
