@@ -95,7 +95,7 @@ static void avr_cpu_reset_hold(Object *obj, ResetType type)
     }
 
     env->pc_w = 0;
-    env->sregI = 1;
+    env->sregI = 0;     /* SREG is 0 after reset */
     env->sregC = 0;
     env->sregZ = 0;
     env->sregN = 0;
@@ -112,6 +112,8 @@ static void avr_cpu_reset_hold(Object *obj, ResetType type)
     env->sp = cpu->init_sp;
 
     env->skip = 0;
+    env->intsrc = 0;
+    cpu_reset_interrupt(cs, CPU_INTERRUPT_HARD);
 
     memset(env->r, 0, sizeof(env->r));
 }
@@ -182,6 +184,7 @@ static void avr_cpu_initfn(Object *obj)
                       sizeof(cpu->env.intsrc) * 8);
     qdev_init_gpio_out_named(DEVICE(cpu), cpu->int_ack, "int-ack",
                              ARRAY_SIZE(cpu->int_ack));
+    qdev_init_gpio_out_named(DEVICE(cpu), &cpu->wdr, "wdr", 1);
 }
 
 static const Property avr_cpu_properties[] = {

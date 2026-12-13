@@ -28,3 +28,6 @@ config WDT_SBSA
 config ALLWINNER_WDT
     bool
     select PTIMER
+
+config AVR_WDT
+    bool

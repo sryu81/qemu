@@ -1313,6 +1313,9 @@ F: hw/char/avr_usart.c
 F: include/hw/timer/avr_timer16.h
 F: hw/timer/avr_timer16.c
 F: tests/qtest/avr-timer16-test.c
+F: include/hw/watchdog/avr_wdt.h
+F: hw/watchdog/avr_wdt.c
+F: tests/qtest/avr-wdt-test.c
 F: include/hw/timer/avr_timer8.h
 F: hw/timer/avr_timer8.c
 F: include/hw/gpio/avr_gpio.h

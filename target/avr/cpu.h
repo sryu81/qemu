@@ -162,6 +162,9 @@ struct ArchCPU {
      */
     qemu_irq int_ack[64];
 
+    /* Pulsed by the WDR instruction, to the watchdog */
+    qemu_irq wdr;
+
     /* Initial value of stack pointer */
     uint32_t init_sp;
 };

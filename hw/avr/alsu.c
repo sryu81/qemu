@@ -188,6 +188,9 @@ static void alsu_machine_init(MachineState *machine)
                             TYPE_ATMEGA2560_MCU);
     object_property_set_uint(OBJECT(&s->mcu), "xtal-frequency-hz",
                              16 * 1000 * 1000, &error_abort);
+    /* the units run behind the Mega's stk500v2 boot loader */
+    object_property_set_bool(OBJECT(&s->mcu), "bootloader", true,
+                             &error_abort);
     sysbus_realize(SYS_BUS_DEVICE(&s->mcu), &error_abort);
 
     if (machine->firmware &&

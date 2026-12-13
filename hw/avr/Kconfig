@@ -8,6 +8,7 @@ config AVR_ATMEGA_MCU
     select AVR_ADC
     select AVR_USART
     select AVR_POWER
+    select AVR_WDT
 
 config ARDUINO
     bool

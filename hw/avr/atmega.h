@@ -21,6 +21,7 @@
 #include "hw/i2c/avr_twi.h"
 #include "hw/ssi/avr_spi.h"
 #include "hw/adc/avr_adc.h"
+#include "hw/watchdog/avr_wdt.h"
 
 #define TYPE_ATMEGA_MCU     "ATmega"
 #define TYPE_ATMEGA168_MCU  "ATmega168"
@@ -56,6 +57,8 @@ struct AtmegaMcuState {
     AVRTwiState twi;
     AVRSpiState spi;
     AVRAdcState adc;
+    AVRWdtState wdt;
+    bool bootloader;
     uint64_t xtal_freq_hz;
 };
 

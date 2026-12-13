@@ -20,6 +20,7 @@
 #include "hw/core/sysbus.h"
 #include "qom/object.h"
 #include "hw/misc/unimp.h"
+#include "system/reset.h"
 #include "migration/vmstate.h"
 #include "atmega.h"
 
@@ -122,6 +123,7 @@ enum AtmegaIrq {
     TWI_IRQ,
     SPI_STC_IRQ,
     ADC_IRQ,
+    WDT_IRQ,
     IRQ_COUNT
 };
 
@@ -149,6 +151,7 @@ static const uint8_t irq168_328[IRQ_COUNT] = {
     [TIMER0_OVF_IRQ]        = 17,
     [SPI_STC_IRQ]           = 18,
     [ADC_IRQ]               = 22,
+    [WDT_IRQ]               = 7,
     [USART0_RXC_IRQ]        = 19,
     [USART0_DRE_IRQ]        = 20,
     [USART0_TXC_IRQ]        = 21,
@@ -167,6 +170,7 @@ static const uint8_t irq168_328[IRQ_COUNT] = {
     [TIMER0_OVF_IRQ]        = 24,
     [SPI_STC_IRQ]           = 25,
     [ADC_IRQ]               = 30,
+    [WDT_IRQ]               = 13,
     [USART0_RXC_IRQ]        = 26,
     [USART0_DRE_IRQ]        = 27,
     [USART0_TXC_IRQ]        = 28,
@@ -242,6 +246,12 @@ static void connect_power_reduction_gpio(AtmegaMcuState *s,
                        qdev_get_gpio_in(cpu, 0));
 }
 
+/* System reset (power on, watchdog, monitor): the CPU starts over at 0 */
+static void atmega_cpu_reset(void *opaque)
+{
+    cpu_reset(CPU(opaque));
+}
+
 static void atmega_realize(DeviceState *dev, Error **errp)
 {
     AtmegaMcuState *s = ATMEGA_MCU(dev);
@@ -264,6 +274,7 @@ static void atmega_realize(DeviceState *dev, Error **errp)
 
     qdev_realize(DEVICE(&s->cpu), NULL, &error_abort);
     cpudev = DEVICE(&s->cpu);
+    qemu_register_reset(atmega_cpu_reset, &s->cpu);
 
     /*
      * SRAM
@@ -442,6 +453,18 @@ static void atmega_realize(DeviceState *dev, Error **errp)
         g_free(devname);
     }
 
+    /* Watchdog: WDTCSR, and MCUSR (reset flags) */
+    object_initialize_child(OBJECT(dev), "wdt", &s->wdt, TYPE_AVR_WDT);
+    qdev_prop_set_bit(DEVICE(&s->wdt), "bootloader", s->bootloader);
+    sysbus_realize(SYS_BUS_DEVICE(&s->wdt), &error_abort);
+    sysbus_mmio_map(SYS_BUS_DEVICE(&s->wdt), 0, OFFSET_DATA + 0x060);
+    sysbus_mmio_map(SYS_BUS_DEVICE(&s->wdt), 1, OFFSET_DATA + 0x054);
+    connect_peripheral_irq(mc, SYS_BUS_DEVICE(&s->wdt), 0, cpudev, WDT_IRQ);
+    connect_peripheral_ack(mc, DEVICE(&s->wdt), 0, cpudev, WDT_IRQ);
+    qdev_connect_gpio_out_named(cpudev, "wdr", 0,
+                                qdev_get_gpio_in_named(DEVICE(&s->wdt),
+                                                       "wdr", 0));
+
     object_initialize_child(OBJECT(dev), "twi", &s->twi, TYPE_AVR_TWI);
     sysbus_realize(SYS_BUS_DEVICE(&s->twi), &error_abort);
     sysbus_mmio_map(SYS_BUS_DEVICE(&s->twi), 0, OFFSET_DATA + 0x0b8);
@@ -465,11 +488,11 @@ static void atmega_realize(DeviceState *dev, Error **errp)
     connect_peripheral_irq(mc, SYS_BUS_DEVICE(&s->adc), 0, cpudev, ADC_IRQ);
     connect_peripheral_ack(mc, DEVICE(&s->adc), 0, cpudev, ADC_IRQ);
     create_unimplemented_device("avr-ext-mem-ctrl", OFFSET_DATA + 0x074, 2);
-    create_unimplemented_device("avr-watchdog",     OFFSET_DATA + 0x060, 1);
     create_unimplemented_device("avr-eeprom",       OFFSET_DATA + 0x03f, 3);
 }
 
 static const Property atmega_props[] = {
+    DEFINE_PROP_BOOL("bootloader", AtmegaMcuState, bootloader, false),
     DEFINE_PROP_UINT64("xtal-frequency-hz", AtmegaMcuState,
                        xtal_freq_hz, 0),
 };
