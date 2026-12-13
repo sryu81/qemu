@@ -17,6 +17,7 @@
 #include "hw/misc/avr_power.h"
 #include "target/avr/cpu.h"
 #include "qom/object.h"
+#include "hw/gpio/avr_gpio.h"
 
 #define TYPE_ATMEGA_MCU     "ATmega"
 #define TYPE_ATMEGA168_MCU  "ATmega168"
@@ -48,6 +49,7 @@ struct AtmegaMcuState {
     AVRUsartState usart[USART_MAX];
     AVRTimer16State timer[TIMER_MAX];
     AVRTimer8State timer8[TIMER_MAX];
+    AVRGPIOState gpio[GPIO_MAX];
     uint64_t xtal_freq_hz;
 };
 
