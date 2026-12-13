@@ -20,6 +20,10 @@
  * "iout<n>-ma" for pages n = 0..4, "temperature" (milli-C), "fan1-rpm",
  * "fan2-rpm", "status-word". OPERATION off (bit 7 clear) reads 0 V and
  * sets STATUS_WORD OFF (bit 6).
+ *
+ * gpio inputs "enable" (one per page, default on): a page whose module is
+ * inhibited reads 0 V and 0 A. The board connects them to the modules'
+ * inhibit circuits.
  */
 
 #include "qemu/osdep.h"
@@ -49,6 +53,7 @@ struct PMBusPsuState {
 
     uint8_t page;
     uint8_t operation;
+    bool page_on[PSU_PAGES];
     uint16_t fan_cmd[2];
     uint16_t iout_max;
 
@@ -101,7 +106,7 @@ static void psu_read(PMBusPsuState *s, uint8_t cmd)
 {
     uint8_t pec = 0;
     unsigned p = MIN(s->page, PSU_PAGES - 1);
-    bool on = s->operation & 0x80;
+    bool on = (s->operation & 0x80) && s->page_on[p];
 
     s->rlen = 0;
     s->rpos = 0;
@@ -273,9 +278,21 @@ static void psu_reset(DeviceState *dev)
     s->iout_max = 0;
 }
 
+static void psu_enable(void *opaque, int n, int level)
+{
+    PMBusPsuState *s = opaque;
+
+    s->page_on[n] = level;
+}
+
 static void psu_init(Object *obj)
 {
     PMBusPsuState *s = PMBUS_PSU(obj);
+
+    for (int i = 0; i < PSU_PAGES; i++) {
+        s->page_on[i] = true;
+    }
+    qdev_init_gpio_in_named(DEVICE(obj), psu_enable, "enable", PSU_PAGES);
 
     for (int i = 0; i < PSU_PAGES; i++) {
         g_autofree char *v = g_strdup_printf("vout%d-mv", i);
@@ -310,6 +327,7 @@ static const VMStateDescription vmstate_psu = {
         VMSTATE_UINT8(rpos, PMBusPsuState),
         VMSTATE_UINT8(page, PMBusPsuState),
         VMSTATE_UINT8(operation, PMBusPsuState),
+        VMSTATE_BOOL_ARRAY(page_on, PMBusPsuState, PSU_PAGES),
         VMSTATE_UINT16_ARRAY(fan_cmd, PMBusPsuState, 2),
         VMSTATE_UINT16(iout_max, PMBusPsuState),
         VMSTATE_UINT32_ARRAY(vout_mv, PMBusPsuState, PSU_PAGES),
