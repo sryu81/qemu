@@ -33,6 +33,11 @@
  * reset loop after a watchdog reset.
  *
  * Read-only property "resets" counts watchdog resets.
+ *
+ * Fault injection: while the run-time property "stall" is true, WDR
+ * instructions are ignored, as if the firmware hung outside the code that
+ * resets the watchdog; the next reset clears it, as the firmware starts
+ * again.
  */
 
 #include "qemu/osdep.h"
@@ -116,7 +121,7 @@ static void avr_wdt_wdr(void *opaque, int n, int level)
 {
     AVRWdtState *s = opaque;
 
-    if (!level) {
+    if (!level || s->stall) {
         return;
     }
     s->start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -224,6 +229,7 @@ static void avr_wdt_reset(DeviceState *dev)
         s->mcusr |= MCUSR_EXTRF;
     }
     s->fired = false;
+    s->stall = false;
     s->powered = true;
     s->wdtcsr = 0;
     s->change_enable = false;
@@ -234,6 +240,16 @@ static void avr_wdt_reset(DeviceState *dev)
     }
     s->start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     avr_wdt_update(s);
+}
+
+static bool avr_wdt_get_stall(Object *obj, Error **errp)
+{
+    return AVR_WDT(obj)->stall;
+}
+
+static void avr_wdt_set_stall(Object *obj, bool value, Error **errp)
+{
+    AVR_WDT(obj)->stall = value;
 }
 
 static void avr_wdt_init(Object *obj)
@@ -252,6 +268,8 @@ static void avr_wdt_init(Object *obj)
     qdev_init_gpio_in_named(DEVICE(s), avr_wdt_int_ack, "int-ack", 1);
     object_property_add_uint32_ptr(obj, "resets", &s->resets,
                                    OBJ_PROP_FLAG_READ);
+    object_property_add_bool(obj, "stall", avr_wdt_get_stall,
+                             avr_wdt_set_stall);
 }
 
 static void avr_wdt_realize(DeviceState *dev, Error **errp)
@@ -273,6 +291,7 @@ static const VMStateDescription vmstate_avr_wdt = {
         VMSTATE_BOOL(fired, AVRWdtState),
         VMSTATE_BOOL(powered, AVRWdtState),
         VMSTATE_UINT32(resets, AVRWdtState),
+        VMSTATE_BOOL(stall, AVRWdtState),
         VMSTATE_TIMER_PTR(timer, AVRWdtState),
         VMSTATE_END_OF_LIST()
     }

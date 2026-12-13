@@ -30,6 +30,7 @@ struct AVRWdtState {
     int64_t start_ns;       /* last WDR, or the start of the period */
 
     bool fired;             /* a time-out requested the system reset */
+    bool stall;             /* fault injection: ignore WDR */
     bool powered;           /* past the power-on reset */
     uint32_t resets;        /* watchdog resets so far */
     bool bootloader;        /* emulate the boot loader's WDT handling */
