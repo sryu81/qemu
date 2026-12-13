@@ -17,6 +17,7 @@
 #include "hw/i2c/i2c.h"
 #include "hw/ssi/ssi.h"
 #include "hw/sd/sd.h"
+#include "hw/net/enc28j60.h"
 #include "system/blockdev.h"
 #include "atmega.h"
 #include "boot.h"
@@ -29,10 +30,15 @@ typedef struct AlsuI2CChip {
     uint8_t addr;
 } AlsuI2CChip;
 
+typedef struct AlsuPin {
+    char port;                     /* 'A'..'L' */
+    uint8_t bit;
+} AlsuPin;
+
 typedef struct AlsuBoard {
     const char *model;             /* the -M alsu-<unit>,model= value */
-    char sd_cs_port;               /* SD card chip select: port letter, */
-    uint8_t sd_cs_bit;             /* and bit */
+    AlsuPin sd_cs;                 /* SD card chip select */
+    AlsuPin enc_cs;                /* ENC28J60 chip select */
     AlsuI2CChip i2c[ALSU_I2C_MAX]; /* ends at the first { NULL } */
 } AlsuBoard;
 
@@ -56,7 +62,8 @@ OBJECT_DECLARE_TYPE(AlsuMachineState, AlsuMachineClass, ALSU_MACHINE)
 /* The tables. Chips not modelled yet are comments until their step. */
 
 static const AlsuBoard pdu_boards[] = {
-    { "6201", 'K', 4, {
+    { .model = "6201", .sd_cs = { 'K', 4 }, .enc_cs = { 'B', 0 },
+      .i2c = {
         { "tmp105", 0x4a },        /* U16 */
         { "tmp105", 0x4e },        /* U14 */
         { "pcf8574", 0x27 },       /* LCD backpack */
@@ -64,19 +71,20 @@ static const AlsuBoard pdu_boards[] = {
     } },
 };
 
+/* ds2482 0x18, pmbus-psu 0x50 (6101: also 0x51) come in step 9 */
 static const AlsuBoard bpc_boards[] = {
-    /* ds2482 0x18, pmbus-psu 0x50 (6101: also 0x51) come in step 9 */
-    { "6201", 'H', 1 },
-    { "6101", 'H', 1 },
-    { "6402", 'H', 1 },
+    { .model = "6201", .sd_cs = { 'H', 1 }, .enc_cs = { 'B', 0 } },
+    { .model = "6101", .sd_cs = { 'H', 1 }, .enc_cs = { 'B', 0 } },
+    { .model = "6402", .sd_cs = { 'H', 1 }, .enc_cs = { 'B', 0 } },
 };
 
-static const AlsuBoard mpci_boards[] = {
-    { "6203", 'C', 7 },            /* no I2C */
+static const AlsuBoard mpci_boards[] = {   /* no I2C */
+    { .model = "6203", .sd_cs = { 'C', 7 }, .enc_cs = { 'B', 0 } },
 };
 
 static const AlsuBoard qmux_boards[] = {
-    { "6501", 'K', 0, {
+    { .model = "6501", .sd_cs = { 'K', 0 }, .enc_cs = { 'B', 0 },
+      .i2c = {
         { "tmp105", 0x48 },
         { "tmp105", 0x4a },
         /* ads1115 0x49 */
@@ -98,15 +106,19 @@ static const AlsuBoard *alsu_find_board(AlsuMachineClass *amc,
     exit(1);
 }
 
+/* Connect GPIO pin p of the MCU to input line in */
+static void alsu_connect_pin(AlsuMachineState *s, AlsuPin p, qemu_irq in)
+{
+    qdev_connect_gpio_out(DEVICE(&s->mcu.gpio[p.port - 'A']), p.bit, in);
+}
+
 static void alsu_attach_sd(AlsuMachineState *s, const AlsuBoard *b)
 {
     DeviceState *sd, *card;
     DriveInfo *dinfo = drive_get(IF_SD, 0, 0);
 
     sd = ssi_create_peripheral(s->mcu.spi.bus, "ssi-sd");
-    qdev_connect_gpio_out(DEVICE(&s->mcu.gpio[b->sd_cs_port - 'A']),
-                          b->sd_cs_bit,
-                          qdev_get_gpio_in_named(sd, SSI_GPIO_CS, 0));
+    alsu_connect_pin(s, b->sd_cs, qdev_get_gpio_in_named(sd, SSI_GPIO_CS, 0));
 
     card = qdev_new(TYPE_SD_CARD_SPI);
     qdev_prop_set_drive_err(card, "drive",
@@ -114,6 +126,18 @@ static void alsu_attach_sd(AlsuMachineState *s, const AlsuBoard *b)
                             &error_fatal);
     qdev_realize_and_unref(card, qdev_get_child_bus(sd, "sd-bus"),
                            &error_fatal);
+}
+
+/* The Ethernet chip: -nic options apply to it (default model enc28j60) */
+static void alsu_attach_enc28j60(AlsuMachineState *s, const AlsuBoard *b)
+{
+    DeviceState *enc = qdev_new(TYPE_ENC28J60);
+
+    qdev_prop_set_uint8(enc, "cs", 1);  /* bus index; the SD card is 0 */
+    qemu_configure_nic_device(enc, true, NULL);
+    ssi_realize_and_unref(enc, s->mcu.spi.bus, &error_fatal);
+    alsu_connect_pin(s, b->enc_cs,
+                     qdev_get_gpio_in_named(enc, SSI_GPIO_CS, 0));
 }
 
 static void alsu_machine_init(MachineState *machine)
@@ -141,6 +165,7 @@ static void alsu_machine_init(MachineState *machine)
     }
 
     alsu_attach_sd(s, b);
+    alsu_attach_enc28j60(s, b);
 }
 
 static char *alsu_get_model(Object *obj, Error **errp)
@@ -179,6 +204,7 @@ static void alsu_machine_class_init(ObjectClass *oc, const void *data)
     mc->no_floppy = 1;
     mc->no_cdrom = 1;
     mc->no_parallel = 1;
+    mc->default_nic = TYPE_ENC28J60;
 
     object_class_property_add_str(oc, "model", alsu_get_model,
                                   alsu_set_model);

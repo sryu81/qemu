@@ -24,3 +24,4 @@ config ALSU
     select SSI_SD
     select TMP105
     select PCF8574
+    select ENC28J60
