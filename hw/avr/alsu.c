@@ -36,12 +36,23 @@ typedef struct AlsuPin {
     uint8_t bit;
 } AlsuPin;
 
+/* An ADS8568 on the SPI bus: chip select, CONVST and BUSY pins */
+typedef struct AlsuAds8568 {
+    AlsuPin cs;                    /* port 0: none */
+    AlsuPin convst;
+    AlsuPin busy;
+    const char *props;
+} AlsuAds8568;
+
+#define ALSU_ADS8568_MAX 2
+
 typedef struct AlsuBoard {
     const char *model;             /* the -M alsu-<unit>,model= value */
     AlsuPin sd_cs;                 /* SD card chip select */
     AlsuPin enc_cs;                /* ENC28J60 chip select */
     AlsuI2CChip i2c[ALSU_I2C_MAX]; /* ends at the first { NULL } */
     const char *adc;               /* ADC input voltages, "ch<n>-mv=..." */
+    AlsuAds8568 ads8568[ALSU_ADS8568_MAX];
 } AlsuBoard;
 
 struct AlsuMachineState {
@@ -83,24 +94,46 @@ static const AlsuBoard pdu_boards[] = {
       .adc = "ch9-mv=900" },       /* rear temperature, about 25 C */
 };
 
-/* ds2482 0x18, pmbus-psu 0x50 (6101: also 0x51) come in step 9 */
+/*
+ * 1-Wire bridge with the two DS18B20s of the SD card's CONFIG.TXT
+ * (28-01-.. and 28-02-..), and the Delta PSU frame (6101: two frames).
+ */
+#define BPC_DS2482 { "ds2482", 0x18, "sensors=2,temp0=25000,temp1=25000" }
+#define BPC_PSU "vout0-mv=24000,vout1-mv=24000,vout2-mv=24000," \
+                "vout3-mv=24000,vout4-mv=24000,temperature=30000," \
+                "fan1-rpm=5000,fan2-rpm=5000," \
+                "frame-fw=QEMU FRAME 1.00,module-fw=QEMU MODULE 1.00"
 /* Hall sensors and Vout readbacks: 2.5 V (ADC 512) = 0 A */
 #define BPC_ADC "ch0-mv=2500,ch1-mv=2500,ch2-mv=2500,ch3-mv=2500," \
                 "ch4-mv=2500,ch5-mv=2500,ch6-mv=2500,ch7-mv=2500," \
                 "ch8-mv=2500,ch9-mv=2500,ch10-mv=2500,ch11-mv=2500"
 static const AlsuBoard bpc_boards[] = {
     { .model = "6201", .sd_cs = { 'H', 1 }, .enc_cs = { 'B', 0 },
+      .i2c = { BPC_DS2482, { "pmbus-psu", 0x50, BPC_PSU } },
       .adc = BPC_ADC },
     { .model = "6101", .sd_cs = { 'H', 1 }, .enc_cs = { 'B', 0 },
+      .i2c = { BPC_DS2482, { "pmbus-psu", 0x50, BPC_PSU },
+               { "pmbus-psu", 0x51, BPC_PSU } },
       .adc = BPC_ADC },
     { .model = "6402", .sd_cs = { 'H', 1 }, .enc_cs = { 'B', 0 },
+      .i2c = { BPC_DS2482, { "pmbus-psu", 0x50, BPC_PSU } },
       .adc = BPC_ADC },
 };
 
 static const AlsuBoard mpci_boards[] = {   /* no I2C */
     { .model = "6203", .sd_cs = { 'C', 7 }, .enc_cs = { 'B', 0 },
       /* supply dividers: +15 V, -15 V, +12 V, +5 V */
-      .adc = "ch0-mv=3750,ch1-mv=2250,ch2-mv=3000,ch3-mv=3000" },
+      .adc = "ch0-mv=3750,ch1-mv=2250,ch2-mv=3000,ch3-mv=3000",
+      /*
+       * U300 and U301: converter readbacks 0 V at rest; D0 is a
+       * temperature sensor, 888 mV (code 2908) = 25 C
+       */
+      .ads8568 = {
+        { .cs = { 'C', 2 }, .convst = { 'G', 0 }, .busy = { 'C', 0 },
+          .props = "ch6-mv=888" },
+        { .cs = { 'C', 3 }, .convst = { 'C', 4 }, .busy = { 'C', 1 },
+          .props = "ch6-mv=888" },
+      } },
 };
 
 static const AlsuBoard qmux_boards[] = {
@@ -165,6 +198,31 @@ static void alsu_attach_sd(AlsuMachineState *s, const AlsuBoard *b)
                            &error_fatal);
 }
 
+/* ADS8568s, as /machine/ads8568-<n>; SPI bus index 2 + n */
+static void alsu_attach_ads8568(AlsuMachineState *s, const AlsuBoard *b)
+{
+    MachineState *machine = MACHINE(s);
+
+    for (int i = 0; i < ALSU_ADS8568_MAX && b->ads8568[i].cs.port; i++) {
+        const AlsuAds8568 *a = &b->ads8568[i];
+        DeviceState *adc = qdev_new("ads8568");
+        g_autofree char *name = g_strdup_printf("ads8568-%d", i);
+        AlsuPin busy = a->busy;
+
+        object_property_add_child(OBJECT(machine), name, OBJECT(adc));
+        qdev_prop_set_uint8(adc, "cs", 2 + i);
+        alsu_set_props(OBJECT(adc), a->props);
+        ssi_realize_and_unref(adc, s->mcu.spi.bus, &error_fatal);
+        alsu_connect_pin(s, a->cs, qdev_get_gpio_in_named(adc,
+                                                          SSI_GPIO_CS, 0));
+        alsu_connect_pin(s, a->convst, qdev_get_gpio_in_named(adc,
+                                                              "convst", 0));
+        qdev_connect_gpio_out_named(adc, "busy", 0,
+            qdev_get_gpio_in(DEVICE(&s->mcu.gpio[busy.port - 'A']),
+                             busy.bit));
+    }
+}
+
 /* The Ethernet chip: -nic options apply to it (default model enc28j60) */
 static void alsu_attach_enc28j60(AlsuMachineState *s, const AlsuBoard *b)
 {
@@ -214,6 +272,7 @@ static void alsu_machine_init(MachineState *machine)
 
     alsu_attach_sd(s, b);
     alsu_attach_enc28j60(s, b);
+    alsu_attach_ads8568(s, b);
 }
 
 static char *alsu_get_model(Object *obj, Error **errp)

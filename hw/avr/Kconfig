@@ -27,4 +27,7 @@ config ALSU
     select TMP105
     select PCF8574
     select ADS1115
+    select ADS8568
+    select DS2482
+    select PMBUS_PSU
     select ENC28J60
