@@ -14,9 +14,11 @@
  * /machine/wire-<name>; inputs driven from outside the board start at the
  * levels of a unit at rest. Pulse-train commands (the PSC's ON1, the
  * PDU's rear-panel commands) come from "alsu-pulse" sources,
- * /machine/pulse-<name>, idle until given a frequency. At run time:
- * qom-set /machine/wire-<name> force 0|1|-1, /machine/pulse-<name>
- * freq-hz <n>|0, /machine/mcu/gpio-<port> pin<n> true|false.
+ * /machine/pulse-<name>, idle until given a frequency; level commands
+ * (the PSC's RESET) from "alsu-cmd" sources, /machine/cmd-<name>, low
+ * until set. At run time: qom-set /machine/wire-<name> force 0|1|-1,
+ * /machine/pulse-<name> freq-hz <n>|0, /machine/cmd-<name> level
+ * true|false or press-ms <n>, /machine/mcu/gpio-<port> pin<n> true|false.
  */
 
 #include "qemu/osdep.h"
@@ -34,6 +36,7 @@
 #include "qom/object.h"
 #include "qapi/visitor.h"
 #include "hw/core/irq.h"
+#include "hw/core/split-irq.h"
 #include "hw/core/sysbus.h"
 #include "migration/vmstate.h"
 
@@ -80,6 +83,14 @@ typedef struct AlsuPulseDef {
 
 #define ALSU_PULSES_MAX 4
 
+/* A command level from outside the board into MCU input pin */
+typedef struct AlsuCmdDef {
+    const char *name;              /* NULL ends the list */
+    AlsuPin to;
+} AlsuCmdDef;
+
+#define ALSU_CMDS_MAX 8
+
 typedef struct AlsuBoard {
     const char *model;             /* the -M alsu-<unit>,model= value */
     AlsuPin sd_cs;                 /* SD card chip select */
@@ -88,7 +99,9 @@ typedef struct AlsuBoard {
     const char *adc;               /* ADC input voltages, "ch<n>-mv=..." */
     AlsuAds8568 ads8568[ALSU_ADS8568_MAX];
     AlsuWireDef wires[ALSU_WIRES_MAX];
+    AlsuPin wires_clk;             /* clock of the wires' latches; 0: none */
     AlsuPulseDef pulses[ALSU_PULSES_MAX];
+    AlsuCmdDef cmds[ALSU_CMDS_MAX];
     bool hwwdt;                    /* external watchdog: OC5C in, PD7 out */
     const char *inputs;            /* external inputs at rest, "A3=1,..." */
 } AlsuBoard;
@@ -112,7 +125,12 @@ OBJECT_DECLARE_TYPE(AlsuMachineState, AlsuMachineClass, ALSU_MACHINE)
 
 /*
  * alsu-wire: out = in (or !in with "invert"), unless "force" is 0 or 1.
- * "force" and "level" (the output) are run-time properties.
+ * "force" and "level" (the output) are run-time properties; "rises" counts
+ * how often the output went high since power-up.
+ *
+ * With "clocked", in is a D flip-flop that takes the input pin at the
+ * rising edge of gpio input "clk". It powers up high and keeps its state
+ * over a system reset, which is a reset of the MCU, not a power cycle.
  */
 #define TYPE_ALSU_WIRE "alsu-wire"
 OBJECT_DECLARE_SIMPLE_TYPE(AlsuWireState, ALSU_WIRE)
@@ -121,9 +139,14 @@ struct AlsuWireState {
     SysBusDevice parent_obj;
 
     qemu_irq out[2];            /* to an MCU input, and optionally a chip */
-    bool in;
+    bool in;                    /* the pin, or the flip-flop's state */
+    bool pin;
+    bool clk;
+    bool clocked;
     bool invert;
     int32_t force;              /* -1: follow the input */
+    bool last;                  /* the level driven */
+    uint32_t rises;
 };
 
 static void alsu_wire_drive(AlsuWireState *w);
@@ -137,8 +160,23 @@ static void alsu_wire_in(void *opaque, int n, int level)
 {
     AlsuWireState *w = opaque;
 
-    w->in = level;
-    alsu_wire_drive(w);
+    w->pin = level;
+    if (!w->clocked) {
+        w->in = w->pin;
+        alsu_wire_drive(w);
+    }
+}
+
+static void alsu_wire_clk(void *opaque, int n, int level)
+{
+    AlsuWireState *w = opaque;
+    bool rising = level && !w->clk;
+
+    w->clk = level;
+    if (w->clocked && rising) {
+        w->in = w->pin;
+        alsu_wire_drive(w);
+    }
 }
 
 static void alsu_wire_get_force(Object *obj, Visitor *v, const char *name,
@@ -166,8 +204,14 @@ static void alsu_wire_set_force(Object *obj, Visitor *v, const char *name,
 
 static void alsu_wire_drive(AlsuWireState *w)
 {
-    qemu_set_irq(w->out[0], alsu_wire_level(w));
-    qemu_set_irq(w->out[1], alsu_wire_level(w));
+    bool level = alsu_wire_level(w);
+
+    if (level && !w->last) {
+        w->rises++;
+    }
+    w->last = level;
+    qemu_set_irq(w->out[0], level);
+    qemu_set_irq(w->out[1], level);
 }
 
 static bool alsu_wire_get_level(Object *obj, Error **errp)
@@ -180,8 +224,19 @@ static void alsu_wire_reset(DeviceState *dev)
 {
     AlsuWireState *w = ALSU_WIRE(dev);
 
-    w->in = false;
+    w->pin = false;
+    w->clk = false;
+    if (!w->clocked) {
+        w->in = false;
+    }
     alsu_wire_drive(w);
+}
+
+static void alsu_wire_realize(DeviceState *dev, Error **errp)
+{
+    AlsuWireState *w = ALSU_WIRE(dev);
+
+    w->in = w->clocked;         /* power-up */
 }
 
 static void alsu_wire_init(Object *obj)
@@ -190,25 +245,33 @@ static void alsu_wire_init(Object *obj)
 
     w->force = -1;
     qdev_init_gpio_in(DEVICE(obj), alsu_wire_in, 1);
+    qdev_init_gpio_in_named(DEVICE(obj), alsu_wire_clk, "clk", 1);
     qdev_init_gpio_out(DEVICE(obj), w->out, 2);
     object_property_add(obj, "force", "int32", alsu_wire_get_force,
                         alsu_wire_set_force, NULL, NULL);
     object_property_add_bool(obj, "level", alsu_wire_get_level, NULL);
+    object_property_add_uint32_ptr(obj, "rises", &w->rises,
+                                   OBJ_PROP_FLAG_READ);
 }
 
 static const VMStateDescription vmstate_alsu_wire = {
     .name = TYPE_ALSU_WIRE,
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .fields = (const VMStateField[]) {
         VMSTATE_BOOL(in, AlsuWireState),
+        VMSTATE_BOOL(pin, AlsuWireState),
+        VMSTATE_BOOL(clk, AlsuWireState),
         VMSTATE_INT32(force, AlsuWireState),
+        VMSTATE_BOOL(last, AlsuWireState),
+        VMSTATE_UINT32(rises, AlsuWireState),
         VMSTATE_END_OF_LIST()
     }
 };
 
 static const Property alsu_wire_properties[] = {
     DEFINE_PROP_BOOL("invert", AlsuWireState, invert, false),
+    DEFINE_PROP_BOOL("clocked", AlsuWireState, clocked, false),
 };
 
 static void alsu_wire_class_init(ObjectClass *oc, const void *data)
@@ -216,6 +279,7 @@ static void alsu_wire_class_init(ObjectClass *oc, const void *data)
     DeviceClass *dc = DEVICE_CLASS(oc);
 
     device_class_set_legacy_reset(dc, alsu_wire_reset);
+    dc->realize = alsu_wire_realize;
     dc->vmsd = &vmstate_alsu_wire;
     device_class_set_props(dc, alsu_wire_properties);
 }
@@ -319,6 +383,123 @@ static void alsu_pulse_class_init(ObjectClass *oc, const void *data)
     device_class_set_legacy_reset(dc, alsu_pulse_reset);
     dc->realize = alsu_pulse_realize;
     dc->vmsd = &vmstate_alsu_pulse;
+}
+
+/*
+ * alsu-cmd: a command level from outside the board (the PSC's RESET).
+ * "level" sets it; writing "press-ms" makes it high for that long, in
+ * firmware (virtual) time, then low. Low at power-up; a system reset does
+ * not change it, as the PSC is not on the board.
+ */
+#define TYPE_ALSU_CMD "alsu-cmd"
+OBJECT_DECLARE_SIMPLE_TYPE(AlsuCmdState, ALSU_CMD)
+
+struct AlsuCmdState {
+    SysBusDevice parent_obj;
+
+    qemu_irq out;
+    QEMUTimer *timer;           /* running: the end of a press */
+    bool level;
+};
+
+static void alsu_cmd_release(void *opaque)
+{
+    AlsuCmdState *c = opaque;
+
+    c->level = false;
+    qemu_set_irq(c->out, 0);
+}
+
+static bool alsu_cmd_get_level(Object *obj, Error **errp)
+{
+    return ALSU_CMD(obj)->level;
+}
+
+static void alsu_cmd_set_level(Object *obj, bool level, Error **errp)
+{
+    AlsuCmdState *c = ALSU_CMD(obj);
+
+    timer_del(c->timer);
+    c->level = level;
+    qemu_set_irq(c->out, level);
+}
+
+/* press-ms reads as the time left */
+static void alsu_cmd_get_press(Object *obj, Visitor *v, const char *name,
+                               void *opaque, Error **errp)
+{
+    AlsuCmdState *c = ALSU_CMD(obj);
+    uint32_t ms = 0;
+
+    if (timer_pending(c->timer)) {
+        int64_t left = timer_expire_time_ns(c->timer) -
+                       qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+        ms = left > 0 ? DIV_ROUND_UP(left, SCALE_MS) : 0;
+    }
+    visit_type_uint32(v, name, &ms, errp);
+}
+
+static void alsu_cmd_set_press(Object *obj, Visitor *v, const char *name,
+                               void *opaque, Error **errp)
+{
+    AlsuCmdState *c = ALSU_CMD(obj);
+    uint32_t ms;
+
+    if (!visit_type_uint32(v, name, &ms, errp)) {
+        return;
+    }
+    if (!ms) {
+        error_setg(errp, "press-ms: at least 1");
+        return;
+    }
+    c->level = true;
+    qemu_set_irq(c->out, 1);
+    timer_mod(c->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+              (int64_t)ms * SCALE_MS);
+}
+
+static void alsu_cmd_reset(DeviceState *dev)
+{
+    AlsuCmdState *c = ALSU_CMD(dev);
+
+    qemu_set_irq(c->out, c->level);
+}
+
+static void alsu_cmd_init(Object *obj)
+{
+    AlsuCmdState *c = ALSU_CMD(obj);
+
+    c->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, alsu_cmd_release, c);
+    qdev_init_gpio_out(DEVICE(obj), &c->out, 1);
+    object_property_add_bool(obj, "level", alsu_cmd_get_level,
+                             alsu_cmd_set_level);
+    object_property_add(obj, "press-ms", "uint32", alsu_cmd_get_press,
+                        alsu_cmd_set_press, NULL, NULL);
+}
+
+static void alsu_cmd_finalize(Object *obj)
+{
+    timer_free(ALSU_CMD(obj)->timer);
+}
+
+static const VMStateDescription vmstate_alsu_cmd = {
+    .name = TYPE_ALSU_CMD,
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(level, AlsuCmdState),
+        VMSTATE_TIMER_PTR(timer, AlsuCmdState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static void alsu_cmd_class_init(ObjectClass *oc, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(oc);
+
+    device_class_set_legacy_reset(dc, alsu_cmd_reset);
+    dc->vmsd = &vmstate_alsu_cmd;
 }
 
 /*
@@ -511,8 +692,12 @@ static const AlsuBoard pdu_boards[] = {
                 "ch4-mv=2500,ch5-mv=2500,ch6-mv=2500,ch7-mv=2500," \
                 "ch8-mv=2500,ch9-mv=2500,ch10-mv=2500,ch11-mv=2500"
 /*
- * DC module n is good (high) while its inhibit output is low; it is also
- * the PSU page the firmware pairs with it (mod1 page 4 .. mod4 page 1)
+ * DC module n is good (high) while its inhibit is low; it is also the PSU
+ * page the firmware pairs with it (mod1 page 4 .. mod4 page 1). The
+ * inhibits go through flip-flops clocked by flipclk ("sts_mod[] show state
+ * of flip flops"), which the main loop raises after it has set them: a cold
+ * start is inhibited, and modules stay on over a reset of the MCU. The
+ * edge and the power-up state are read off the firmware, not a schematic.
  */
 #define BPC_4MOD_WIRES { \
         { "pgood1", { 'C', 7 }, { 'C', 5 }, true, "pmbus-psu-50", 4 }, \
@@ -523,9 +708,14 @@ static const AlsuBoard pdu_boards[] = {
 static const AlsuBoard bpc_boards[] = {
     { .model = "6201", .sd_cs = { 'H', 1 }, .enc_cs = { 'B', 0 },
       .i2c = { BPC_DS2482, { "pmbus-psu", 0x50, BPC_PSU } },
-      .adc = BPC_ADC, .wires = BPC_4MOD_WIRES,
+      .adc = BPC_ADC, .wires = BPC_4MOD_WIRES, .wires_clk = { 'H', 6 },
       /* PSC ON1 pulse trains */
-      .pulses = { { "on1-ch1", { 'A', 0 } }, { "on1-ch2", { 'C', 1 } } } },
+      .pulses = { { "on1-ch1", { 'A', 0 } }, { "on1-ch2", { 'C', 1 } } },
+      /* PSC levels; the firmwares never read the spares */
+      .cmds = {
+        { "reset-ch1", { 'A', 3 } }, { "spare-ch1", { 'A', 2 } },
+        { "reset-ch2", { 'G', 2 } }, { "spare-ch2", { 'D', 7 } },
+      } },
     { .model = "6101", .sd_cs = { 'H', 1 }, .enc_cs = { 'B', 0 },
       .i2c = { BPC_DS2482, { "pmbus-psu", 0x50, BPC_PSU },
                { "pmbus-psu", 0x51, BPC_PSU } },
@@ -541,13 +731,23 @@ static const AlsuBoard bpc_boards[] = {
         { "pgood7", { 'D', 6 }, { 'D', 5 }, true, "pmbus-psu-50", 3 },
         { "pgood8", { 'D', 4 }, { 'D', 3 }, true, "pmbus-psu-50", 4 },
       },
-      .pulses = { { "on1-ch1", { 'D', 2 } } } },
+      .wires_clk = { 'J', 7 },
+      .pulses = { { "on1-ch1", { 'D', 2 } } },
+      .cmds = {
+        { "reset-ch1", { 'L', 7 } }, { "spare-ch1", { 'L', 6 } },
+      } },
     { .model = "6402", .sd_cs = { 'H', 1 }, .enc_cs = { 'B', 0 },
       .i2c = { BPC_DS2482, { "pmbus-psu", 0x50, BPC_PSU } },
-      .adc = BPC_ADC, .wires = BPC_4MOD_WIRES,
+      .adc = BPC_ADC, .wires = BPC_4MOD_WIRES, .wires_clk = { 'H', 6 },
       .pulses = {
         { "on1-ch1", { 'A', 0 } }, { "on1-ch2", { 'E', 2 } },
         { "on1-ch3", { 'C', 1 } }, { "on1-ch4", { 'J', 6 } },
+      },
+      .cmds = {
+        { "reset-ch1", { 'A', 3 } }, { "spare-ch1", { 'A', 2 } },
+        { "reset-ch2", { 'E', 6 } }, { "spare-ch2", { 'E', 7 } },
+        { "reset-ch3", { 'G', 2 } }, { "spare-ch3", { 'D', 7 } },
+        { "reset-ch4", { 'J', 5 } }, { "spare-ch4", { 'J', 4 } },
       } },
 };
 
@@ -661,6 +861,15 @@ static void alsu_attach_ads8568(AlsuMachineState *s, const AlsuBoard *b)
 /* Board circuits, as /machine/wire-<name> */
 static void alsu_attach_wires(AlsuMachineState *s, const AlsuBoard *b)
 {
+    DeviceState *clk = NULL;
+
+    if (b->wires_clk.port) {
+        clk = qdev_new(TYPE_SPLIT_IRQ);
+        object_property_add_child(OBJECT(s), "wires-clk", OBJECT(clk));
+        qdev_prop_set_uint16(clk, "num-lines", ALSU_WIRES_MAX);
+        qdev_realize_and_unref(clk, NULL, &error_fatal);
+        alsu_connect_pin(s, b->wires_clk, qdev_get_gpio_in(clk, 0));
+    }
     for (int i = 0; i < ALSU_WIRES_MAX && b->wires[i].name; i++) {
         const AlsuWireDef *d = &b->wires[i];
         DeviceState *w = qdev_new(TYPE_ALSU_WIRE);
@@ -668,8 +877,13 @@ static void alsu_attach_wires(AlsuMachineState *s, const AlsuBoard *b)
 
         object_property_add_child(OBJECT(s), name, OBJECT(w));
         qdev_prop_set_bit(w, "invert", d->invert);
+        qdev_prop_set_bit(w, "clocked", clk != NULL);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(w), &error_fatal);
         alsu_connect_pin(s, d->from, qdev_get_gpio_in(w, 0));
+        if (clk) {
+            qdev_connect_gpio_out(clk, i,
+                                  qdev_get_gpio_in_named(w, "clk", 0));
+        }
         qdev_connect_gpio_out(w, 0,
             qdev_get_gpio_in(DEVICE(&s->mcu.gpio[d->to.port - 'A']),
                              d->to.bit));
@@ -697,6 +911,22 @@ static void alsu_attach_pulses(AlsuMachineState *s, const AlsuBoard *b)
         object_property_add_child(OBJECT(s), name, OBJECT(p));
         sysbus_realize_and_unref(SYS_BUS_DEVICE(p), &error_fatal);
         qdev_connect_gpio_out(p, 0,
+            qdev_get_gpio_in(DEVICE(&s->mcu.gpio[d->to.port - 'A']),
+                             d->to.bit));
+    }
+}
+
+/* Command levels, as /machine/cmd-<name> */
+static void alsu_attach_cmds(AlsuMachineState *s, const AlsuBoard *b)
+{
+    for (int i = 0; i < ALSU_CMDS_MAX && b->cmds[i].name; i++) {
+        const AlsuCmdDef *d = &b->cmds[i];
+        DeviceState *c = qdev_new(TYPE_ALSU_CMD);
+        g_autofree char *name = g_strdup_printf("cmd-%s", d->name);
+
+        object_property_add_child(OBJECT(s), name, OBJECT(c));
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(c), &error_fatal);
+        qdev_connect_gpio_out(c, 0,
             qdev_get_gpio_in(DEVICE(&s->mcu.gpio[d->to.port - 'A']),
                              d->to.bit));
     }
@@ -793,6 +1023,7 @@ static void alsu_machine_init(MachineState *machine)
     alsu_attach_ads8568(s, b);
     alsu_attach_wires(s, b);
     alsu_attach_pulses(s, b);
+    alsu_attach_cmds(s, b);
     alsu_attach_hwwdt(s, b);
     alsu_set_inputs(s, b->inputs);
 }
@@ -863,6 +1094,13 @@ static const TypeInfo alsu_machine_types[] = {
         .instance_size = sizeof(AlsuHwWdtState),
         .instance_init = alsu_hwwdt_init,
         .class_init    = alsu_hwwdt_class_init,
+    }, {
+        .name          = TYPE_ALSU_CMD,
+        .parent        = TYPE_SYS_BUS_DEVICE,
+        .instance_size = sizeof(AlsuCmdState),
+        .instance_init = alsu_cmd_init,
+        .instance_finalize = alsu_cmd_finalize,
+        .class_init    = alsu_cmd_class_init,
     }, {
         .name          = TYPE_ALSU_PULSE,
         .parent        = TYPE_SYS_BUS_DEVICE,

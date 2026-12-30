@@ -23,6 +23,7 @@ config ALSU
     depends on AVR
     select AVR_ATMEGA_MCU
     select UNIMP
+    select SPLIT_IRQ
     select SSI_SD
     select TMP105
     select PCF8574
